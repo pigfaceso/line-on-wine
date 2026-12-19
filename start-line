@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+
+WINEPREFIX_DIR=~/.line
+
+env WINEPREFIX=${WINEPREFIX_DIR} wineserver -k
+env WINEPREFIX=${WINEPREFIX_DIR} wine ~/.line/drive_c/users/wonwow/AppData/Local/LINE/bin/LineLauncher.exe
