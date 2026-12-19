@@ -8,8 +8,10 @@
 # Fixes "NO_SIGNATURE" (LINE 26.1.x+) by self-signing every DLL in
 # system32 and syswow64 with a fake "Microsoft Corporation" cert.
 # (Source: https://forum.gamer.com.tw/Co.php?bsn=60030&sn=2550747)
+# Fixes ugly/wrong fonts by mapping the Windows fonts LINE asks for to host
+# fonts and turning on ClearType smoothing.
 #
-# Host requirements: Wine 11.x, bash, openssl, osslsigncode.
+# Host requirements: Wine 11.x, bash, openssl, osslsigncode, fontconfig.
 # Usage: [WINE=/path/to/wine] bash patch_line_wine.sh [prefix]
 #   prefix defaults to $WINEPREFIX, then ~/.wine.
 #
@@ -73,6 +75,26 @@ ensure_tool() {
     command -v "$1" >/dev/null || fail "Failed to install $1 -- install it manually and re-run this script"
 }
 
+# LINE asks for Windows UI fonts Wine lacks (Segoe UI, Leelawadee UI, Yu Gothic UI...), so its text
+# fell back to Wine's Tahoma. Map each to the host's best fontconfig match and enable ClearType (RGB).
+fix_fonts() {
+    command -v fc-match >/dev/null || { warn "fc-match not found, skipping font fix"; return 0; }
+    local reg=$1/drive_c/line_fonts.reg spec
+    {
+        printf 'REGEDIT4\n\n[HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements]\n'
+        for spec in "Segoe UI=en" "Leelawadee UI=en" "Yu Gothic UI=ja" "Meiryo UI=ja" "Meiryo=ja" \
+                    "MS PGothic=ja" "Malgun Gothic=ko" "Microsoft JhengHei=zh-tw"; do
+            printf '"%s"="%s"\n' "${spec%=*}" "$(fc-match -f '%{family[0]}' "sans-serif:lang=${spec#*=}")"
+        done
+        # shortcut: assumes an RGB-subpixel panel (most LCDs); BGR/rotated screens want orientation 0 or FontSmoothingType 1.
+        printf '\n[HKEY_CURRENT_USER\\Control Panel\\Desktop]\n"FontSmoothing"="2"\n"FontSmoothingType"=dword:00000002\n'
+        printf '"FontSmoothingGamma"=dword:00000578\n"FontSmoothingOrientation"=dword:00000001\n'
+    } > "$reg"
+    WINEPREFIX=$1 WINEDEBUG=-all "$2" reg import 'C:\line_fonts.reg' >/dev/null 2>&1 \
+        || { rm -f "$reg"; fail "Importing font settings failed (is another Wine still running in $1?)"; }
+    rm -f "$reg"
+}
+
 sign_all_dlls() {
     ensure_tool openssl openssl
     ensure_tool osslsigncode osslsigncode
@@ -127,13 +149,8 @@ main() {
     status "Locating Wine 11.x binary..."
     wine_bin=$(find_wine_binary)
 
-    # Sync the prefix to this Wine now; otherwise its first run does wineboot -u and wipes the signatures.
-    # status "Updating prefix for $wine_bin..."
-    # WINEPREFIX=$prefix WINEDEBUG=-all "$wine_bin" wineboot -u || fail "wineboot -u failed (is another Wine still running in $prefix?)"
-    # wineboot -u returns while background processes still copy DLLs; signing now gets overwritten.
-    local ws=${wine_bin%/*}/wineserver
-    [[ -x $ws ]] || ws=$(command -v wineserver) || fail "wineserver not found next to $wine_bin or on PATH"
-    WINEPREFIX=$prefix "$ws" -w
+    status "Mapping missing Windows fonts and enabling ClearType..."
+    fix_fonts "$prefix" "$wine_bin"
 
     status "Self-signing all DLLs (fixes NO_SIGNATURE)... this may take a moment"
     sign_all_dlls "$prefix"
